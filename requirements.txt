@@ -1,4 +1,9 @@
 # Pinned to the exact versions that built this delivery (verified Nov 2026).
 openpyxl==3.1.2
 reportlab==5.0.1
-matplotlib==3.6.3
+# matplotlib 3.6.3 has no Python 3.12 wheel, so a fresh clone on 3.12
+# cannot install it at all; 3.8.4 is the oldest 3.8.x with 3.12 wheels.
+matplotlib==3.8.4
+# analyze.py and checks.py import numpy directly (Pearson correlations),
+# so it is pinned here instead of riding in unpinned via matplotlib.
+numpy==1.26.4

@@ -97,7 +97,7 @@ may also lift staff scores, or neither.
 | `src/build_workbook.py` | Builds the workbook: 7 sheets, live formulas |
 | `src/build_report.py` | Builds the 2-page PDF + charts from `outputs/summary.json` |
 | `src/checks.py` | Data-quality + reconciliation checks as code — 218 checks, all passing |
-| `requirements.txt` | Pinned: `openpyxl==3.1.2`, `reportlab==5.0.1`, `matplotlib==3.6.3` (Python 3.12) |
+| `requirements.txt` | Pinned: `openpyxl==3.1.2`, `reportlab==5.0.1`, `matplotlib==3.8.4`, `numpy==1.26.4` (Python 3.12) |
 
 ## How it fits together
 
@@ -244,10 +244,14 @@ total matches the recompute exactly, with zero error values.
 ## Reproduce it (2 minutes)
 
 ```bash
+pip install -r requirements.txt   # install the pinned versions first
 python3 src/generate_data.py   # rebuild the SAMPLE file (seed 20261116)
 python3 src/analyze.py         # summary.json + feedback_report.md
 python3 src/build_workbook.py  # outputs/customer_feedback_report_SAMPLE.xlsx
 python3 src/build_report.py    # outputs/feedback_report.pdf (2 pages)
+# Recalculate the workbook in LibreOffice so checks.py can verify the
+# live formulas too (this is what makes it 218 checks, not 157):
+soffice --headless --calc --convert-to xlsx --outdir outputs/.recalc outputs/customer_feedback_report_SAMPLE.xlsx
 python3 src/checks.py          # 218 checks — expect all passing
 ```
 
