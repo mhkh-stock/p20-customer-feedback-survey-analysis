@@ -87,6 +87,11 @@ def group_stats(rows):
     return out
 
 
+for _needed in (RAW / "survey_responses_SAMPLE.csv", SUMMARY, WORKBOOK):
+    if not _needed.exists():
+        sys.exit(f"FAIL: required file missing: {_needed} — run the "
+                 "pipeline in README.md (analyze, build_workbook, "
+                 "build_report) before checks.py.")
 raw = list(csv.DictReader(open(RAW / "survey_responses_SAMPLE.csv",
                                encoding="utf-8")))
 rows = []
@@ -370,6 +375,35 @@ check("JSON action 2 names the best and worst branches",
 check("JSON fix-first list is delivery, product, price",
       [f["label"] for f in s["fix_first"]]
       == ["Delivery speed", "Product quality", "Price"])
+# recommendations must follow the data, not the SAMPLE story
+_fix_key = "avg_" + ranked[0]
+_fix_worst_branch = min(BRANCHES, key=lambda b: by_branch[b][_fix_key])
+check("JSON action 1 quotes the fix-first driver's worst-branch "
+      "average",
+      f"{_fix_worst_branch} (" in s["actions"][0]["detail"]
+      and f"({by_branch[_fix_worst_branch][_fix_key]}/5)"
+      in s["actions"][0]["detail"],
+      s["actions"][0]["detail"][:80])
+_lower = sum(1 for k, _l in DRIVERS
+             if by_branch[worst_branch][f"avg_{k}"]
+             < by_branch[best_branch][f"avg_{k}"])
+check("JSON action 2 driver claim matches the branch averages",
+      ("Every driver is lower" in s["actions"][1]["detail"])
+      == (_lower == len(DRIVERS))
+      and (_lower == len(DRIVERS)
+           or f"{_lower} of the {len(DRIVERS)} drivers are lower"
+           in s["actions"][1]["detail"]))
+check("JSON action 3 title matches the top detractor theme",
+      ("stock-outs" in s["actions"][2]["title"]) == (top_theme == "stock")
+      and (top_theme == "stock"
+           or top_theme in s["actions"][2]["title"]),
+      s["actions"][2]["title"])
+check("JSON branches are exactly the branches in the raw file",
+      {x["branch"] for x in s["by_branch"]}
+      == {r["branch"] for r in rows})
+check("JSON months are exactly the months in the raw file",
+      [x["month"] for x in s["months"]]
+      == sorted({r["month"] for r in rows}))
 
 
 def read_csv(name):
@@ -571,6 +605,36 @@ for ws in wb.worksheets:
                 bad.append(f"{ws.title}!{cell.coordinate}={cell.value}")
 check("no formula contains an unexpanded {placeholder}",
       not bad, "; ".join(bad[:3]))
+# every data row carries the formulas, not just the first row checked
+check("Responses segment/flag formulas on every row",
+      all(rsw.cell(row=i, column=15).value
+          == f'=IF(F{i}>=9,"Promoter",IF(F{i}>=7,"Passive","Detractor"))'
+          and rsw.cell(row=i, column=16).value
+          == f'=IF(O{i}="Promoter",1,0)'
+          and rsw.cell(row=i, column=17).value
+          == f'=IF(O{i}="Passive",1,0)'
+          and rsw.cell(row=i, column=18).value
+          == f'=IF(O{i}="Detractor",1,0)'
+          for i in range(2, total + 2)))
+check("group-sheet formulas on every branch/channel/month row",
+      all(isinstance(ws.cell(row=r, column=2).value, str)
+          and ws.cell(row=r, column=2).value.startswith("=COUNTIFS(")
+          and ws.cell(row=r, column=6).value
+          == f"=IF(B{r}=0,0,100*(C{r}-E{r})/B{r})"
+          and isinstance(ws.cell(row=r, column=7).value, str)
+          and ws.cell(row=r, column=7).value.startswith("=AVERAGEIFS(")
+          for ws, nrows in ((brw, 3), (chw, 3), (mow, 6))
+          for r in range(4, 4 + nrows)))
+check("By Driver formulas on every driver row",
+      all(isinstance(drw.cell(row=r, column=2).value, str)
+          and drw.cell(row=r, column=2).value.startswith("=AVERAGE(")
+          and isinstance(drw.cell(row=r, column=3).value, str)
+          and drw.cell(row=r, column=3).value.startswith("=CORREL(")
+          and drw.cell(row=r, column=4).value == f"=5-B{r}"
+          and drw.cell(row=r, column=5).value == f"=D{r}*C{r}"
+          and drw.cell(row=r, column=6).value
+          == f"=RANK(E{r},$E$4:$E$8,0)"
+          for r in range(4, 9)))
 
 # ── LibreOffice recalculated values ────────────────────────────────────
 if RECALC.exists():

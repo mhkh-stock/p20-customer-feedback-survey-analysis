@@ -54,7 +54,9 @@ workbook — the two must agree).
 **Fix-first score = (5 − average driver rating) × correlation with
 overall satisfaction.** A driver ranks high only if it is BOTH
 low-rated (room to improve) AND strongly tied to satisfaction
-(improving it matters). Fixing the top driver first is a judgement
+(improving it matters). Scores are computed from the unrounded
+average and correlation, then rounded for display — multiplying
+the rounded table values can differ in the third decimal. Fixing the top driver first is a judgement
 about where effort pays most — not a promise the score will rise
 by that amount.
 
@@ -96,7 +98,7 @@ may also lift staff scores, or neither.
 | `src/analyze.py` | Recomputes every headline number from the raw CSV |
 | `src/build_workbook.py` | Builds the workbook: 7 sheets, live formulas |
 | `src/build_report.py` | Builds the 2-page PDF + charts from `outputs/summary.json` |
-| `src/checks.py` | Data-quality + reconciliation checks as code — 218 checks, all passing |
+| `src/checks.py` | Data-quality + reconciliation checks as code — 226 checks, all passing |
 | `requirements.txt` | Pinned: `openpyxl==3.1.2`, `reportlab==5.0.1`, `matplotlib==3.8.4`, `numpy==1.26.4` (Python 3.12) |
 
 ## How it fits together
@@ -109,7 +111,7 @@ Client survey export (same columns) ──▶ src/analyze.py ──▶ summary.j
                                                  │              (7 sheets, live formulas)
                                                  ▼
                                        src/build_report.py ──▶ feedback_report.pdf (2 pages)
-                                                 ▲ src/checks.py verifies all of it (218 checks)
+                                                 ▲ src/checks.py verifies all of it (226 checks)
 ```
 
 ## Headline numbers (SAMPLE — CityMart, 6 months)
@@ -250,11 +252,15 @@ python3 src/analyze.py         # summary.json + feedback_report.md
 python3 src/build_workbook.py  # outputs/customer_feedback_report_SAMPLE.xlsx
 python3 src/build_report.py    # outputs/feedback_report.pdf (2 pages)
 # Recalculate the workbook in LibreOffice so checks.py can verify the
-# live formulas too (this is what makes it 218 checks, not 157):
+# live formulas too (this is what makes it 226 checks, not 165):
 soffice --headless --calc --convert-to xlsx --outdir outputs/.recalc outputs/customer_feedback_report_SAMPLE.xlsx
-python3 src/checks.py          # 218 checks — expect all passing
+python3 src/checks.py          # 226 checks — expect all passing
 ```
 
 On a real client file, replace `data/raw/survey_responses_SAMPLE.csv`
 with the survey export (same columns) and skip
 `generate_data.py` — everything downstream runs unchanged.
+Branches, channels and months are taken from the file itself, and
+the three recommendations are worded from the computed numbers
+(fix-first driver, its worst branch and channel, the top detractor
+theme), not from the SAMPLE story.

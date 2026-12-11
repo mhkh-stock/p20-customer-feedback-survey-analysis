@@ -39,5 +39,5 @@ Lahore — Gulberg found at NPS 34.62 against Rawalpindi — Saddar
 at 4.05 (a 30.57-point gap), delivery speed found as the fix-first
 driver (3.84/5, correlation 0.725 with satisfaction), stock-outs
 the top detractor theme (18 of 81 detractors), NPS up 28.67 points
-from January to June, 218 automated checks passing, and a 2-page
+from January to June, 226 automated checks passing, and a 2-page
 PDF the buyer sees before ordering.

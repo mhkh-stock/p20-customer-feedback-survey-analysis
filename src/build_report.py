@@ -13,7 +13,10 @@ and produces:
 
 Run:  python3 src/build_report.py
 """
+import calendar
 import json
+import sys
+from datetime import date
 from pathlib import Path
 
 import matplotlib
@@ -39,6 +42,8 @@ CHART_MO = ROOT / "outputs" / "monthly_nps.png"
 CHART_DR = ROOT / "outputs" / "driver_ratings.png"
 PDF = ROOT / "outputs" / "feedback_report.pdf"
 
+if not SUMMARY.exists():
+    sys.exit(f"ERROR: {SUMMARY} not found — run src/analyze.py first.")
 s = json.loads(SUMMARY.read_text(encoding="utf-8"))
 OV = s["overall"]
 TOT = s["total_responses"]
@@ -57,7 +62,10 @@ fig, ax = plt.subplots(figsize=(8, 3.2))
 ax.bar(months, nps, width=0.55, color=cols)
 ax.axhline(0, color="black", linewidth=0.8)
 ax.set_ylabel("NPS")
-ax.set_title("Monthly NPS — CityMart (SAMPLE, Jan–Jun 2026)")
+_first = date.fromisoformat(s["period"].split(" to ")[0])
+_last = date.fromisoformat(s["period"].split(" to ")[1])
+ax.set_title(f"Monthly NPS — CityMart (SAMPLE, "
+             f"{_first:%b}–{_last:%b} {_last:%Y})")
 for i, v in enumerate(nps):
     ax.text(i, v + (1.5 if v >= 0 else -3.5), f"{v}", ha="center",
             fontsize=9)
@@ -102,7 +110,8 @@ story = [
     Paragraph("CityMart — Customer Feedback Survey Analysis",
               styles["Title"]),
     Paragraph("Survey responses analysed by branch, channel and driver · "
-              "1 Jan – 30 Jun 2026 (6 months, 181 days) · SAMPLE data — "
+              f"{_first:%-d %b} – {_last:%-d %b %Y} ({len(MO)} months, "
+              f"{s['days']} days) · SAMPLE data — "
               "fictional retail buyer, generated for this delivery "
               "(seed 20261116)", styles["Normal"]),
     Spacer(1, 0.1 * cm),
@@ -137,11 +146,22 @@ story.append(table(br_rows,
                    [4.4 * cm, 2.0 * cm, 2.0 * cm, 1.8 * cm, 2.0 * cm,
                     1.6 * cm, 2.9 * cm]))
 story.append(Spacer(1, 0.12 * cm))
+_best_b = next(b for b in BR if b["branch"] == s["best_branch"])
+_worst_b = next(b for b in BR if b["branch"] == s["worst_branch"])
+_gaps = [(d["label"], _best_b[f"avg_{d['driver']}"]
+          - _worst_b[f"avg_{d['driver']}"],
+          _worst_b[f"avg_{d['driver']}"], _best_b[f"avg_{d['driver']}"])
+         for d in DR]
+_lower = [g for g in _gaps if g[1] > 0]
+_biggest = max(_gaps, key=lambda g: g[1])
 story.append(Paragraph(
-    f"Every driver is lower at {s['worst_branch']} than at "
-    f"{s['best_branch']} — delivery speed most of all "
-    f"({s['worst_branch']} {next(b['avg_delivery_speed'] for b in BR if b['branch'] == s['worst_branch'])}/5 "
-    f"against {next(b['avg_delivery_speed'] for b in BR if b['branch'] == s['best_branch'])}/5).",
+    (f"Every driver is lower at {s['worst_branch']} than at "
+     f"{s['best_branch']}" if len(_lower) == len(_gaps) else
+     f"{len(_lower)} of the {len(_gaps)} drivers are lower at "
+     f"{s['worst_branch']} than at {s['best_branch']}")
+    + f" — {_biggest[0].lower()} most of all "
+      f"({s['worst_branch']} {_biggest[2]}/5 "
+      f"against {_biggest[3]}/5).",
     styles["Normal"]))
 story.append(Spacer(1, 0.1 * cm))
 story.append(Paragraph("<b>NPS by channel</b>", styles["Heading2"]))
@@ -178,7 +198,7 @@ story.append(Paragraph(
     f"({s['fix_first'][1]['fix_first_score']}) and "
     f"<b>{s['fix_first'][2]['label']}</b> "
     f"({s['fix_first'][2]['fix_first_score']}). Correlations are "
-    f"Pearson, computed with numpy from the 350 responses.",
+    f"Pearson, computed with numpy from the {TOT} responses.",
     styles["Normal"]))
 story.append(Spacer(1, 0.1 * cm))
 story.append(Paragraph(
@@ -216,7 +236,9 @@ story.append(Image(str(CHART_MO), width=15.5 * cm, height=4.8 * cm))
 story.append(Spacer(1, 0.12 * cm))
 story.append(Paragraph(
     f"NPS moved <b>{s['nps_trend_jan_to_jun_points']:+.2f} points from "
-    f"January ({MO[0]['nps']}) to June ({MO[-1]['nps']})</b>. Best "
+    f"{calendar.month_name[int(MO[0]['month'][5:7])]} ({MO[0]['nps']}) "
+    f"to {calendar.month_name[int(MO[-1]['month'][5:7])]} "
+    f"({MO[-1]['nps']})</b>. Best "
     f"month: {s['best_month']} (NPS {s['best_month_nps']}); worst: "
     f"{s['worst_month']} (NPS {s['worst_month_nps']}).",
     styles["Normal"]))
@@ -231,7 +253,7 @@ story.append(Paragraph(
     "Method: every number above is recomputed from "
     "data/raw/survey_responses_SAMPLE.csv by src/analyze.py and "
     "verified by src/checks.py. The workbook carries the same numbers "
-    "as live formulas. Limits: NPS from 350 responses is a survey "
+    f"as live formulas. Limits: NPS from {TOT} responses is a survey "
     "estimate, not a census — a branch with fewer responses has a "
     "wider margin of error. Correlations show which drivers move with "
     "satisfaction in this survey, not which ones cause it.",

@@ -9,7 +9,7 @@
                            prefix so LibreOffice and Excel calculate
                            them), monthly NPS trend + chart — all live
                            formulas over Responses
-  Responses              — all 350 survey responses (values for the
+  Responses              — all survey responses (values for the
                            source columns, live formulas for NPS
                            segment and promoter/passive/detractor
                            flags)
@@ -32,6 +32,9 @@
     python3 src/build_workbook.py
 """
 import csv
+import math
+import sys
+from datetime import date
 from pathlib import Path
 
 from openpyxl import Workbook
@@ -42,10 +45,12 @@ PROJECT = Path(__file__).resolve().parent.parent
 RAW = PROJECT / "data" / "raw"
 OUT = PROJECT / "outputs" / "customer_feedback_report_SAMPLE.xlsx"
 
-BRANCHES = ["Lahore — Gulberg", "Karachi — Clifton",
-            "Rawalpindi — Saddar"]
-CHANNELS = ["In-store", "Online", "Phone"]
-MONTHS = [f"2026-{m:02d}" for m in range(1, 7)]
+# Preferred display order for the SAMPLE labels; branches, channels
+# and months themselves are taken from the file (see ordered_labels),
+# so a real client export with other labels rebuilds correctly.
+BRANCH_ORDER = ["Lahore — Gulberg", "Karachi — Clifton",
+                "Rawalpindi — Saddar"]
+CHANNEL_ORDER = ["In-store", "Online", "Phone"]
 DRIVERS = [
     ("product_quality", "Product quality", "H"),
     ("price", "Price", "I"),
@@ -69,9 +74,30 @@ def style_header(ws, ncols, row=1):
         cell.font = HDR_FONT
 
 
+def ordered_labels(rows, key, preferred):
+    present = []
+    for r in rows:
+        if r[key] not in present:
+            present.append(r[key])
+    return ([x for x in preferred if x in present]
+            + [x for x in present if x not in preferred])
+
+
 def main():
-    raw = list(csv.DictReader(
-        open(RAW / "survey_responses_SAMPLE.csv", encoding="utf-8")))
+    raw_path = RAW / "survey_responses_SAMPLE.csv"
+    if not raw_path.exists():
+        sys.exit(f"ERROR: survey file not found: {raw_path} — put the "
+                 "survey export there (same columns) and re-run.")
+    raw = list(csv.DictReader(open(raw_path, encoding="utf-8")))
+    if not raw:
+        sys.exit(f"ERROR: {raw_path} has no response rows.")
+    branches = ordered_labels(raw, "branch", BRANCH_ORDER)
+    channels = ordered_labels(raw, "channel", CHANNEL_ORDER)
+    months = sorted({r["month"] for r in raw})
+    first_date = min(r["survey_date"] for r in raw)
+    last_date = max(r["survey_date"] for r in raw)
+    days = (date.fromisoformat(last_date)
+            - date.fromisoformat(first_date)).days + 1
     n = len(raw)
     last = n + 1  # last data row on Responses (row 1 = header)
 
@@ -178,18 +204,18 @@ def main():
 
     group_sheet("By Branch",
                 "NPS by branch — live formulas over Responses",
-                BRANCHES, "D", len(BRANCHES))
+                branches, "D", len(branches))
     group_sheet("By Channel",
                 "NPS by channel — live formulas over Responses",
-                CHANNELS, "E", len(CHANNELS))
+                channels, "E", len(channels))
     mo = group_sheet("Monthly Trend",
                      "Monthly NPS trend — live formulas over Responses",
-                     MONTHS, "C", len(MONTHS))
+                     months, "C", len(months))
     # month-on-month NPS change on the Monthly Trend sheet (col M)
     mo.cell(row=3, column=13, value="NPS change (pts)")
     style_header(mo, 13, row=3)
     mo.cell(row=4, column=13, value="—")
-    for r in range(5, 10):
+    for r in range(5, 4 + len(months)):
         mo.cell(row=r, column=13).value = f"=F{r}-F{r-1}"
         mo.cell(row=r, column=13).number_format = NPS_FMT
     mo.column_dimensions["M"].width = 15
@@ -230,7 +256,8 @@ def main():
     dash = wb.create_sheet("Dashboard", 0)
     dash["A1"] = "Customer Feedback Survey Analysis — CityMart (SAMPLE)"
     dash["A1"].font = TITLE_FONT
-    dash["A2"] = ("6 months, 2026-01-01 → 2026-06-30 · every number below "
+    dash["A2"] = (f"{len(months)} months, {first_date} → {last_date} "
+                  "· every number below "
                   "is a live formula over the Responses sheet — change "
                   "the data and the report rebuilds itself. NPS = "
                   "100 x (promoters - detractors) / responses; "
@@ -275,40 +302,58 @@ def main():
     dash.cell(row=6, column=3).value = (
         "NPS = 100 x (promoters - detractors) / responses.")
     dash.cell(row=12, column=3).value = "Overall satisfaction, 1–5."
-    dash.cell(row=15, column=3).value = (
-        "Lowest-rated driver — and the one most tied to satisfaction.")
+    _sat = [int(r["satisfaction"]) for r in raw]
+    _dstats = []
+    for _key, _label, _col in DRIVERS:
+        _x = [int(r[_key]) for r in raw]
+        _mx, _my = sum(_x) / n, sum(_sat) / n
+        _den = math.sqrt(sum((a - _mx) ** 2 for a in _x)
+                         * sum((b - _my) ** 2 for b in _sat))
+        _corr = (sum((a - _mx) * (b - _my) for a, b in zip(_x, _sat))
+                 / _den) if _den else 0.0
+        _dstats.append((_mx, _corr, (5 - _mx) * _corr))
+    _fix = max(range(len(DRIVERS)), key=lambda i: _dstats[i][2])
+    _lowest = min(range(len(DRIVERS)), key=lambda i: _dstats[i][0])
+    _tied = max(range(len(DRIVERS)), key=lambda i: _dstats[i][1])
+    dash.cell(row=13 + _fix, column=3).value = (
+        "Lowest-rated driver — and the one most tied to satisfaction."
+        if _fix == _lowest and _fix == _tied else
+        "Lowest-rated driver — fix this one first."
+        if _fix == _lowest else
+        "Most tied to satisfaction — fix this one first."
+        if _fix == _tied else "Top fix-first driver.")
     # best / worst branch and channel by NPS
     dash.cell(row=18, column=1, value="Best branch (NPS)").font = Font(
         bold=True)
     dash.cell(row=18, column=2).value = (
-        "=INDEX('By Branch'!A4:A6,MATCH(MAX('By Branch'!F4:F6),"
-        "'By Branch'!F4:F6,0))")
+        f"=INDEX('By Branch'!A4:A{3 + len(branches)},MATCH(MAX('By Branch'!F4:F{3 + len(branches)}),"
+        f"'By Branch'!F4:F{3 + len(branches)},0))")
     dash.cell(row=18, column=2).font = Font(bold=True)
-    dash.cell(row=18, column=3).value = "=MAX('By Branch'!F4:F6)"
+    dash.cell(row=18, column=3).value = f"=MAX('By Branch'!F4:F{3 + len(branches)})"
     dash.cell(row=18, column=3).number_format = NPS_FMT
     dash.cell(row=19, column=1, value="Worst branch (NPS)").font = Font(
         bold=True)
     dash.cell(row=19, column=2).value = (
-        "=INDEX('By Branch'!A4:A6,MATCH(MIN('By Branch'!F4:F6),"
-        "'By Branch'!F4:F6,0))")
+        f"=INDEX('By Branch'!A4:A{3 + len(branches)},MATCH(MIN('By Branch'!F4:F{3 + len(branches)}),"
+        f"'By Branch'!F4:F{3 + len(branches)},0))")
     dash.cell(row=19, column=2).font = Font(bold=True)
-    dash.cell(row=19, column=3).value = "=MIN('By Branch'!F4:F6)"
+    dash.cell(row=19, column=3).value = f"=MIN('By Branch'!F4:F{3 + len(branches)})"
     dash.cell(row=19, column=3).number_format = NPS_FMT
     dash.cell(row=20, column=1, value="Best channel (NPS)").font = Font(
         bold=True)
     dash.cell(row=20, column=2).value = (
-        "=INDEX('By Channel'!A4:A6,MATCH(MAX('By Channel'!F4:F6),"
-        "'By Channel'!F4:F6,0))")
+        f"=INDEX('By Channel'!A4:A{3 + len(channels)},MATCH(MAX('By Channel'!F4:F{3 + len(channels)}),"
+        f"'By Channel'!F4:F{3 + len(channels)},0))")
     dash.cell(row=20, column=2).font = Font(bold=True)
-    dash.cell(row=20, column=3).value = "=MAX('By Channel'!F4:F6)"
+    dash.cell(row=20, column=3).value = f"=MAX('By Channel'!F4:F{3 + len(channels)})"
     dash.cell(row=20, column=3).number_format = NPS_FMT
     dash.cell(row=21, column=1, value="Worst channel (NPS)").font = Font(
         bold=True)
     dash.cell(row=21, column=2).value = (
-        "=INDEX('By Channel'!A4:A6,MATCH(MIN('By Channel'!F4:F6),"
-        "'By Channel'!F4:F6,0))")
+        f"=INDEX('By Channel'!A4:A{3 + len(channels)},MATCH(MIN('By Channel'!F4:F{3 + len(channels)}),"
+        f"'By Channel'!F4:F{3 + len(channels)},0))")
     dash.cell(row=21, column=2).font = Font(bold=True)
-    dash.cell(row=21, column=3).value = "=MIN('By Channel'!F4:F6)"
+    dash.cell(row=21, column=3).value = f"=MIN('By Channel'!F4:F{3 + len(channels)})"
     dash.cell(row=21, column=3).number_format = NPS_FMT
     dash.cell(row=22, column=1, value="Top fix-first driver").font = Font(
         bold=True)
@@ -324,20 +369,20 @@ def main():
     dash.cell(row=24, column=1,
              value="Best branch NPS (50+ responses)").font = Font(bold=True)
     dash.cell(row=24, column=2).value = (
-        '=_xlfn.MAXIFS(\'By Branch\'!$F$4:$F$6,'
-        '\'By Branch\'!$B$4:$B$6,">=50")')
+        f"=_xlfn.MAXIFS('By Branch'!$F$4:$F${3 + len(branches)},"
+        f"'By Branch'!$B$4:$B${3 + len(branches)},\">=50\")")
     dash.cell(row=24, column=2).number_format = NPS_FMT
     dash.cell(row=24, column=3).value = (
-        "=INDEX('By Branch'!$A$4:$A$6,MATCH(B24,'By Branch'!$F$4:$F$6,0))")
+        f"=INDEX('By Branch'!$A$4:$A${3 + len(branches)},MATCH(B24,'By Branch'!$F$4:$F${3 + len(branches)},0))")
     dash.cell(row=25, column=1,
              value="Worst branch NPS (50+ responses)").font = Font(
                  bold=True)
     dash.cell(row=25, column=2).value = (
-        '=_xlfn.MINIFS(\'By Branch\'!$F$4:$F$6,'
-        '\'By Branch\'!$B$4:$B$6,">=50")')
+        f"=_xlfn.MINIFS('By Branch'!$F$4:$F${3 + len(branches)},"
+        f"'By Branch'!$B$4:$B${3 + len(branches)},\">=50\")")
     dash.cell(row=25, column=2).number_format = NPS_FMT
     dash.cell(row=25, column=3).value = (
-        "=INDEX('By Branch'!$A$4:$A$6,MATCH(B25,'By Branch'!$F$4:$F$6,0))")
+        f"=INDEX('By Branch'!$A$4:$A${3 + len(branches)},MATCH(B25,'By Branch'!$F$4:$F${3 + len(branches)},0))")
     dash.column_dimensions["A"].width = 32
     dash.column_dimensions["B"].width = 26
     dash.column_dimensions["C"].width = 14
@@ -349,7 +394,7 @@ def main():
     for c, h in enumerate(headers, start=1):
         dash.cell(row=tr + 1, column=c, value=h)
     style_header(dash, 4, row=tr + 1)
-    for i, m in enumerate(MONTHS):
+    for i, m in enumerate(months):
         r = tr + 2 + i  # rows 29..34
         dash.cell(row=r, column=1, value=m)
         dash.cell(row=r, column=2).value = (
@@ -363,8 +408,9 @@ def main():
             f"=AVERAGEIFS(Responses!$G$2:$G${last},"
             f"Responses!$C$2:$C${last},$A{r})")
         dash.cell(row=r, column=4).number_format = AVG_FMT
-    t = tr + 2 + len(MONTHS)  # total row = 35
-    dash.cell(row=t, column=1, value="TOTAL (6 months)").font = Font(
+    t = tr + 2 + len(months)  # total row (35 on the SAMPLE)
+    dash.cell(row=t, column=1,
+              value=f"TOTAL ({len(months)} months)").font = Font(
         bold=True)
     dash.cell(row=t, column=2).value = f"=SUM(B{tr+2}:B{t-1})"
     dash.cell(row=t, column=3).value = (
@@ -393,9 +439,11 @@ def main():
     m["A1"].font = TITLE_FONT
     lines = [
         ("What this is", "A customer feedback survey analysis for "
-         "CityMart, a fictional Pakistani retail buyer. 6 months, "
-         "2026-01-01 → 2026-06-30, 181 days, 350 survey responses, "
-         "3 branches, 3 channels, 5 satisfaction drivers."),
+         "CityMart, a fictional Pakistani retail buyer. "
+         f"{len(months)} months, {first_date} → {last_date}, "
+         f"{days} days, {n} survey responses, "
+         f"{len(branches)} branches, {len(channels)} channels, "
+         "5 satisfaction drivers."),
         ("Data", f"SAMPLE: {n:,} survey responses. Generated by "
          "src/generate_data.py (seed 20261116). Demo data, never "
          "claimed as real client work. Each branch was given a fixed "
@@ -419,7 +467,7 @@ def main():
          "driver's 1–5 rating and overall satisfaction, computed "
          "with numpy in src/analyze.py and with the CORREL function "
          "in this workbook — the two must agree. Correlation is "
-         "measured on the same 350 responses, so it shows which "
+         f"measured on the same {n} responses, so it shows which "
          "drivers move with satisfaction in this survey, not which "
          "ones cause it."),
         ("Fix-first score", "Fix-first score = (5 - average driver "
@@ -435,9 +483,12 @@ def main():
          "segment. Themes are counted from the phrase tags "
          "(delivery, price, staff, stock, cleanliness, quality, "
          "overall) — no free text is invented beyond the bank."),
-        ("Limits", "NPS from 350 responses is a survey estimate, "
-         "not a census: a branch with 74 responses has a wider "
-         "margin of error than one with 146, and the workbook shows "
+        ("Limits", f"NPS from {n} responses is a survey estimate, "
+         "not a census: a branch with "
+         f"{min(sum(1 for r in raw if r['branch'] == b) for b in branches)} "
+         "responses has a wider margin of error than one with "
+         f"{max(sum(1 for r in raw if r['branch'] == b) for b in branches)}, "
+         "and the workbook shows "
          "the response count next to every share. Ratings are "
          "self-reported — a 4/5 from one customer is not the same "
          "experience as a 4/5 from another. The fix-first ranking "

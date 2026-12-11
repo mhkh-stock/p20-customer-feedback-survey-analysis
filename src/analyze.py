@@ -26,8 +26,11 @@ Writes:
 
     python3 src/analyze.py
 """
+import calendar
 import csv
 import json
+import sys
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -35,10 +38,13 @@ import numpy as np
 PROJECT = Path(__file__).resolve().parent.parent
 RAW = PROJECT / "data" / "raw"
 
-BRANCHES = ["Lahore — Gulberg", "Karachi — Clifton",
-            "Rawalpindi — Saddar"]
-CHANNELS = ["In-store", "Online", "Phone"]
-MONTHS = [f"2026-{m:02d}" for m in range(1, 7)]
+# Preferred display order for the SAMPLE labels; any other branch or
+# channel in a real client file is appended in first-appearance order,
+# and labels with no responses are dropped — groups come from the
+# file, never from this list alone.
+BRANCH_ORDER = ["Lahore — Gulberg", "Karachi — Clifton",
+                "Rawalpindi — Saddar"]
+CHANNEL_ORDER = ["In-store", "Online", "Phone"]
 DRIVERS = [
     ("product_quality", "Product quality"),
     ("price", "Price"),
@@ -81,9 +87,23 @@ def group_stats(rows):
     return out
 
 
+def ordered_labels(rows, key, preferred):
+    present = []
+    for r in rows:
+        if r[key] not in present:
+            present.append(r[key])
+    return ([x for x in preferred if x in present]
+            + [x for x in present if x not in preferred])
+
+
 def main():
-    raw = list(csv.DictReader(
-        open(RAW / "survey_responses_SAMPLE.csv", encoding="utf-8")))
+    raw_path = RAW / "survey_responses_SAMPLE.csv"
+    if not raw_path.exists():
+        sys.exit(f"ERROR: survey file not found: {raw_path} — put the "
+                 "survey export there (same columns) and re-run.")
+    raw = list(csv.DictReader(open(raw_path, encoding="utf-8")))
+    if not raw:
+        sys.exit(f"ERROR: {raw_path} has no response rows.")
     rows = []
     for r in raw:
         rec = int(r["recommend"])
@@ -106,9 +126,16 @@ def main():
         })
     total = len(rows)
     overall = group_stats(rows)
+    branches = ordered_labels(rows, "branch", BRANCH_ORDER)
+    channels = ordered_labels(rows, "channel", CHANNEL_ORDER)
+    months = sorted({r["month"] for r in rows})
+    first_date = min(r["survey_date"] for r in rows)
+    last_date = max(r["survey_date"] for r in rows)
+    days = (date.fromisoformat(last_date)
+            - date.fromisoformat(first_date)).days + 1
 
     by_branch = []
-    for b in BRANCHES:
+    for b in branches:
         rs = [r for r in rows if r["branch"] == b]
         by_branch.append({"branch": b, **group_stats(rs)})
     by_branch_nps = sorted(by_branch, key=lambda x: -x["nps"])
@@ -116,7 +143,7 @@ def main():
     worst_branch = by_branch_nps[-1]
 
     by_channel = []
-    for c in CHANNELS:
+    for c in channels:
         rs = [r for r in rows if r["channel"] == c]
         by_channel.append({"channel": c, **group_stats(rs)})
     by_channel_nps = sorted(by_channel, key=lambda x: -x["nps"])
@@ -130,7 +157,8 @@ def main():
     by_driver = []
     for key, label in DRIVERS:
         x = np.array([r[key] for r in rows], dtype=float)
-        corr_raw = float(np.corrcoef(x, sat)[0, 1])
+        corr_raw = (float(np.corrcoef(x, sat)[0, 1])
+                    if x.std() and sat.std() else 0.0)
         avg_raw = float(x.mean())
         gap_raw = 5 - avg_raw
         by_driver.append({
@@ -148,7 +176,7 @@ def main():
     fix_first = by_driver[:3]
 
     by_month = []
-    for m in MONTHS:
+    for m in months:
         rs = [r for r in rows if r["month"] == m]
         by_month.append({"month": m, **group_stats(rs)})
     for i, mo in enumerate(by_month):
@@ -162,28 +190,102 @@ def main():
     # detractor themes, counted from the comment-bank tags
     detractors = [r for r in rows if r["detractor"]]
     themes = []
-    for t in THEMES:
+    for t in THEMES + [x for x in ordered_labels(detractors, "theme", [])
+                       if x not in THEMES]:
         n = sum(1 for r in detractors if r["theme"] == t)
         themes.append({"theme": t, "detractors": n,
                        "pct_of_detractors": pct(n, len(detractors))})
     themes.sort(key=lambda x: -x["detractors"])
     top_theme = themes[0]
 
-    # the three recommendations, built from the numbers above
+    # the three recommendations, built from the numbers above — every
+    # claim (lowest-rated, most tied, worst branch/channel for that
+    # driver, how many drivers trail, the top theme) is computed, so
+    # the wording follows whatever file is analysed.
     d1 = fix_first[0]
+    lowest = min(by_driver, key=lambda d: d["avg_rating"])
+    most_tied = max(by_driver, key=lambda d: d["correlation"])
+    if d1 is lowest and d1 is most_tied:
+        d1_why = (f"{d1['label']} is the lowest-rated driver at "
+                  f"{d1['avg_rating']}/5 and the most strongly tied "
+                  f"to overall satisfaction "
+                  f"(correlation {d1['correlation']})")
+    elif d1 is lowest:
+        d1_why = (f"{d1['label']} is the lowest-rated driver at "
+                  f"{d1['avg_rating']}/5 (correlation "
+                  f"{d1['correlation']} with overall satisfaction)")
+    elif d1 is most_tied:
+        d1_why = (f"{d1['label']} is the driver most strongly tied "
+                  f"to overall satisfaction (correlation "
+                  f"{d1['correlation']}) at {d1['avg_rating']}/5")
+    else:
+        d1_why = (f"{d1['label']} rates {d1['avg_rating']}/5 with a "
+                  f"correlation of {d1['correlation']} with overall "
+                  f"satisfaction")
+    d1_key = f"avg_{d1['driver']}"
+    d1_worst_branch = min(by_branch, key=lambda b: b[d1_key])
+    d1_worst_channel = min(by_channel, key=lambda c: c[d1_key])
+    d1_start = ("Start with delivery promises at that branch "
+                if d1["driver"] == "delivery_speed" else
+                f"Start with {d1['label'].lower()} at that branch ")
+    lower_drivers = [label for key, label in DRIVERS
+                     if worst_branch[f"avg_{key}"]
+                     < best_branch[f"avg_{key}"]]
+    if len(lower_drivers) == len(DRIVERS):
+        gap_why = (f"Every driver is lower at "
+                   f"{worst_branch['branch']}, so copy what "
+                   f"{best_branch['branch']} does on staffing and "
+                   f"stock before opening a new branch.")
+    else:
+        gap_why = (f"{len(lower_drivers)} of the {len(DRIVERS)} "
+                   f"drivers are lower at {worst_branch['branch']}, "
+                   f"so copy what {best_branch['branch']} does there "
+                   f"before opening a new branch.")
+    if not detractors:
+        theme_action = {
+            "title": "Keep the detractor count at zero",
+            "detail": "No respondent scored 0–6, so there are no "
+                      "detractor themes to fix — protect whatever is "
+                      "working and re-survey next period.",
+        }
+    elif top_theme["theme"] == "stock":
+        theme_action = {
+            "title": "Stop the stock-outs behind the detractors",
+            "detail": f"{top_theme['detractors']} of the "
+                      f"{len(detractors)} detractors mention "
+                      f"{top_theme['theme']} "
+                      f"({top_theme['pct_of_detractors']}% of all "
+                      f"detractors) — the most common detractor theme. "
+                      f"Detractors are {overall['detractor_pct']}% of "
+                      f"all responses, and each one is a customer who "
+                      f"will not recommend the store. Fix availability "
+                      f"of the items customers keep asking for first.",
+        }
+    else:
+        theme_action = {
+            "title": f"Fix the top detractor theme: "
+                     f"{top_theme['theme']}",
+            "detail": f"{top_theme['detractors']} of the "
+                      f"{len(detractors)} detractors mention "
+                      f"{top_theme['theme']} "
+                      f"({top_theme['pct_of_detractors']}% of all "
+                      f"detractors) — the most common detractor theme. "
+                      f"Detractors are {overall['detractor_pct']}% of "
+                      f"all responses, and each one is a customer who "
+                      f"will not recommend the store. Fix "
+                      f"{top_theme['theme']} first — it is what "
+                      f"detractors mention most.",
+        }
     actions = [
         {
             "title": f"Fix {d1['label'].lower()} first",
-            "detail": f"{d1['label']} is the lowest-rated driver at "
-                      f"{d1['avg_rating']}/5 and the most strongly tied "
-                      f"to overall satisfaction "
-                      f"(correlation {d1['correlation']}) — fix-first "
+            "detail": f"{d1_why} — fix-first "
                       f"score {d1['fix_first_score']}, the highest of "
                       f"the five drivers. It is worst at "
-                      f"{worst_branch['branch']} "
-                      f"({worst_branch['avg_delivery_speed']}/5) and in "
-                      f"the {worst_channel['channel'].lower()} channel. "
-                      f"Start with delivery promises at that branch "
+                      f"{d1_worst_branch['branch']} "
+                      f"({d1_worst_branch[d1_key]}/5) and in "
+                      f"the {d1_worst_channel['channel'].lower()} "
+                      f"channel. {d1_start}"
                       f"before spending on anything else.",
         },
         {
@@ -196,29 +298,15 @@ def main():
                       f"{worst_branch['nps']} on "
                       f"{worst_branch['responses']} — a "
                       f"{round(best_branch['nps'] - worst_branch['nps'], 2)}"
-                      f"-point gap. Every driver is lower at "
-                      f"{worst_branch['branch']}, so copy what "
-                      f"{best_branch['branch']} does on staffing and "
-                      f"stock before opening a new branch.",
+                      f"-point gap. {gap_why}",
         },
-        {
-            "title": f"Stop the stock-outs behind the detractors",
-            "detail": f"{top_theme['detractors']} of the "
-                      f"{len(detractors)} detractors mention "
-                      f"{top_theme['theme']} "
-                      f"({top_theme['pct_of_detractors']}% of all "
-                      f"detractors) — the most common detractor theme. "
-                      f"Detractors are {overall['detractor_pct']}% of "
-                      f"all responses, and each one is a customer who "
-                      f"will not recommend the store. Fix availability "
-                      f"of the items customers keep asking for first.",
-        },
+        theme_action,
     ]
 
     summary = {
         "buyer": "CityMart (SAMPLE)",
-        "period": "2026-01-01 to 2026-06-30",
-        "days": 181,
+        "period": f"{first_date} to {last_date}",
+        "days": days,
         "total_responses": total,
         "overall": overall,
         "by_branch": by_branch,
@@ -301,7 +389,9 @@ def main():
     L = [
         "# P20 — Customer Feedback Survey Analysis: CityMart (SAMPLE)",
         "",
-        "**Period:** Thu 2026-01-01 → Tue 2026-06-30 (6 months, 181 days)",
+        f"**Period:** {date.fromisoformat(first_date):%a} {first_date} "
+        f"→ {date.fromisoformat(last_date):%a} {last_date} "
+        f"({len(months)} months, {days} days)",
         f"**Survey responses:** {total:,} · **NPS:** {ov['nps']} · "
         f"**Promoters:** {ov['promoters']} ({ov['promoter_pct']}%) · "
         f"**Passives:** {ov['passives']} · **Detractors:** "
@@ -362,8 +452,14 @@ def main():
         f"**Fix-first driver: {fix_first[0]['label']}** "
         f"({fix_first[0]['avg_rating']}/5, correlation "
         f"{fix_first[0]['correlation']}, fix-first score "
-        f"{fix_first[0]['fix_first_score']}) — the lowest-rated driver "
-        f"and the one most tied to overall satisfaction. Next: "
+        f"{fix_first[0]['fix_first_score']})"
+        + (" — the lowest-rated driver and the one most tied to "
+           "overall satisfaction" if fix_first[0] is lowest
+           and fix_first[0] is most_tied else
+           " — the lowest-rated driver" if fix_first[0] is lowest else
+           " — the one most tied to overall satisfaction"
+           if fix_first[0] is most_tied else "")
+        + ". Next: "
         f"**{fix_first[1]['label']}** "
         f"({fix_first[1]['fix_first_score']}) and "
         f"**{fix_first[2]['label']}** "
@@ -401,8 +497,11 @@ def main():
                  f"{mo['avg_satisfaction']} | {chg} |")
     L += [
         "",
-        f"NPS moved **{nps_trend:+.2f} points from January "
-        f"({by_month[0]['nps']}) to June ({by_month[-1]['nps']})**. "
+        f"NPS moved **{nps_trend:+.2f} points from "
+        f"{calendar.month_name[int(months[0][5:7])]} "
+        f"({by_month[0]['nps']}) to "
+        f"{calendar.month_name[int(months[-1][5:7])]} "
+        f"({by_month[-1]['nps']})**. "
         f"Best month: **{best_month['month']} (NPS "
         f"{best_month['nps']})**; worst: **{worst_month['month']} (NPS "
         f"{worst_month['nps']})**.",
